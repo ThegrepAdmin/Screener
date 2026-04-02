@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""
+==========================================================
+ VALUE + QUALITY + CATALYST — LIVE STOCK SCREENER
+ 100% FREE — Uses Yahoo Finance (no API key needed)
+==========================================================
+ SETUP:
+   pip install yfinance pandas
+   python screener.py
+
+ That's it. No API key. No sign-up. Completely free.
+==========================================================
+"""
+
+import sys
+import time
+import pandas as pd
+from datetime import datetime, timedelta
+
+try:
+    import yfinance as yf
+except ImportError:
+    print("\n  yfinance not installed. Run this first:")
+    print("  pip install yfinance pandas")
+    print("\n  Then run this script again.")
+    sys.exit(1)
+
+PORTFOLIO = 10000
+
+# 50-stock universe: 10 per sector
+UNIVERSE = {
+    'Technology': ['AAPL','MSFT','GOOG','NVDA','META','CRM','ADBE','INTC','AMD','ORCL'],
+    'Healthcare': ['JNJ','UNH','PFE','ABT','TMO','MRK','LLY','AMGN','BMY','GILD'],
+    'Financials': ['JPM','BAC','WFC','GS','MS','BLK','SCHW','AXP','USB','PNC'],
+    'Industrials': ['HON','UNP','CAT','GE','RTX','DE','LMT','MMM','FDX','EMR'],
+    'Consumer Disc.': ['AMZN','TSLA','HD','NKE','MCD','SBUX','TJX','LOW','BKNG','CMG'],
+}
+
+
+def fetch_stock_data(symbol, sector):
+    """Fetch all fundamentals for one stock via yfinance."""
+    try:
+        tk = yf.Ticker(symbol)
+        info = tk.info
+        
+        if not info or 'regularMarketPrice' not in info and 'currentPrice' not in info:
+            return None
+        
+        price = info.get('currentPrice') or info.get('regularMarketPrice', 0)
+        pe = info.get('trailingPE') or info.get('forwardPE')
+        
+        if not pe or pe <= 0 or pe > 200 or not price:
+            return None
+        
+        # Free cash flow yield
+        fcf = info.get('freeCashflow', 0) or 0
+        mktcap = info.get('marketCap', 0) or 0
+        fcf_yield = fcf / mktcap if mktcap > 0 else 0
+        
+        # Revenue growth
+        rev_growth = info.get('revenueGrowth', 0) or 0
+        
+        # Earnings
+        earn_growth = info.get('earningsGrowth', 0) or 0
+        
+        # Margins
+        op_margin = info.get('operatingMargins', 0) or 0
+        profit_margin = info.get('profitMargins', 0) or 0
+        
+        # ROE
+        roe = info.get('returnOnEquity', 0) or 0
+        
+        # Dividend yield
+        div_yield = info.get('dividendYield', 0) or 0
+        
+        # Beta
+        beta = info.get('beta', 1) or 1
+        
+        # Analyst recommendation
+        rec = info.get('recommendationKey', 'none')
+        rec_mean = info.get('recommendationMean', 3)  # 1=strong buy, 5=sell
+        target_price = info.get('targetMeanPrice', price)
+        upside = (target_price - price) / price if price > 0 else 0
+        
+        # Earnings surprise (from earnings history)
+        earnings_surprise = 0
+        earnings_date = 'N/A'
+        try:
+            eh = tk.earnings_dates
+            if eh is not None and len(eh) > 0:
+                # Find most recent past earnings
+                for idx, row in eh.iterrows():
+                    surprise = row.get('Surprise(%)')
+                    if pd.notna(surprise):
+                        earnings_surprise = surprise / 100  # Convert from % to decimal
+                        earnings_date = idx.strftime('%Y-%m-%d') if hasattr(idx, 'strftime') else str(idx)[:10]
+                        break
+        except:
+            pass
+        
+        name = info.get('shortName', symbol)
+        
+        return {
+            'symbol': symbol,
+            'name': name[:28],
+            'sector': sector,
+            'price': round(price, 2),
+            'mktcap': mktcap,
+            'pe': round(pe, 2),
+            'fcf_yield': round(fcf_yield, 4),
+            'rev_growth': round(rev_growth, 4),
+            'earn_growth': round(earn_growth, 4),
+            'op_margin': round(op_margin, 4),
+            'profit_margin': round(profit_margin, 4),
+            'roe': round(roe, 4),
+            'div_yield': round(div_yield, 4),
+            'beta': round(beta, 2),
+            'rec': rec,
+            'rec_mean': round(rec_mean, 2),
+            'upside': round(upside, 4),
+            'earnings_surprise': round(earnings_surprise, 4),
+            'earnings_date': earnings_date,
+        }
+    
+    except Exception as e:
+        return None
+
+
+def main():
+    print("=" * 70)
+    print("  VALUE + QUALITY + CATALYST SCREENER")
+    print("  Powered by Yahoo Finance (free, no API key)")
+    print("=" * 70)
+    
+    # ---- STEP 1: FETCH DATA ----
+    print("\n[1/4] Fetching stock data (takes 3-5 min)...\n")
+    
+    all_stocks = []
+    total = sum(len(v) for v in UNIVERSE.values())
+    count = 0
+    errors = 0
+    
+    for sector, tickers in UNIVERSE.items():
+        print(f"  --- {sector} ---")
+        for symbol in tickers:
+            count += 1
+            data = fetch_stock_data(symbol, sector)
+            
+            if data:
+                all_stocks.append(data)
+                print(f"    [{count}/{total}] {symbol:<5} PE={data['pe']:<7.1f} "
+                      f"FCF={data['fcf_yield']*100:>5.1f}%  RevGrw={data['rev_growth']*100:>+6.1f}%  "
+                      f"EarnSurp={data['earnings_surprise']*100:>+6.1f}%")
+            else:
+                errors += 1
+                print(f"    [{count}/{total}] {symbol:<5} -- skipped (missing data)")
+            
+            time.sleep(0.2)  # Be nice to Yahoo
+    
+    print(f"\n  Loaded: {len(all_stocks)} stocks, {errors} skipped")
+    
+    if len(all_stocks) < 10:
+        print("\n  Too few stocks loaded. Yahoo may be rate-limiting.")
+        print("  Wait a minute and try again.")
+        return
+    
+    # ---- STEP 2: SCORE & SELECT ----
+    print("\n[2/4] Applying filters...")
+    
+    df = pd.DataFrame(all_stocks)
+    selected = []
+    sector_info = {}
+    
+    for sector in UNIVERSE.keys():
+        sdf = df[df['sector'] == sector].copy()
+        if len(sdf) == 0:
+            continue
+        
+        # PE filter: below 30th percentile of sector
+        pe_cut = sdf['pe'].quantile(0.30)
+        cands = sdf[sdf['pe'] <= pe_cut].copy()
+        
+        # FCF yield filter: > 3%
+        quality = cands[cands['fcf_yield'] > 0.03].copy()
+        if len(quality) == 0:
+            quality = cands[cands['fcf_yield'] > 0.01].copy()
+        if len(quality) == 0:
+            quality = sdf.nsmallest(2, 'pe').copy()
+        
+        # Catalyst score
+        quality = quality.copy()
+        quality['catalyst_score'] = (
+            quality['earnings_surprise'].clip(lower=0) * 10 * 0.25 +
+            quality['rev_growth'].clip(lower=0) * 10 * 0.20 +
+            quality['earn_growth'].clip(lower=0) * 5 * 0.15 +
+            quality['upside'].clip(lower=0) * 5 * 0.20 +
+            (5 - quality['rec_mean']).clip(lower=0) * 0.20
+        )
+        
+        picks = quality.nlargest(2, 'catalyst_score')
+        
+        sector_info[sector] = {
+            'total': len(sdf), 'avg_pe': round(sdf['pe'].mean(), 1),
+            'pe_cut': round(pe_cut, 1), 'after_pe': len(cands),
+            'after_fcf': len(quality), 'picked': len(picks),
+        }
+        
+        for _, row in picks.iterrows():
+            selected.append(row.to_dict())
+        
+        print(f"  {sector}: {len(sdf)} stocks -> PE<{pe_cut:.1f}: {len(cands)} -> "
+              f"FCF>3%: {len(quality)} -> Picked: {len(picks)}")
+    
+    # ---- STEP 3: ADD CATALYST LABELS ----
+    print("\n[3/4] Identifying catalysts...")
+    
+    for s in selected:
+        events = []
+        
+        if s['earnings_surprise'] > 0.05:
+            events.append(f"Earnings beat ({s['earnings_surprise']*100:+.1f}%)")
+        elif s['earnings_surprise'] > 0.02:
+            events.append(f"Slight beat ({s['earnings_surprise']*100:+.1f}%)")
+        
+        if s['rev_growth'] > 0.10:
+            events.append(f"Strong revenue ({s['rev_growth']*100:.0f}% YoY)")
+        elif s['rev_growth'] > 0.05:
+            events.append(f"Solid revenue ({s['rev_growth']*100:.0f}% YoY)")
+        
+        if s['op_margin'] > 0.20:
+            events.append(f"High margin ({s['op_margin']*100:.0f}%)")
+        
+        if s['upside'] > 0.15:
+            events.append(f"Analyst upside ({s['upside']*100:.0f}%)")
+        
+        rec_map = {'strong_buy': 'Strong buy', 'buy': 'Buy rating',
+                    'overweight': 'Overweight'}
+        if s['rec'] in rec_map:
+            events.append(rec_map[s['rec']])
+        
+        if s['roe'] > 0.20:
+            events.append(f"High ROE ({s['roe']*100:.0f}%)")
+        
+        if s['div_yield'] > 0.025:
+            events.append(f"Dividend ({s['div_yield']*100:.1f}%)")
+        
+        s['catalysts'] = ' | '.join(events) if events else 'Deep value (no active catalyst)'
+    
+    # ---- STEP 4: PRINT REPORT ----
+    print("\n")
+    print("=" * 95)
+    print("  YOUR QUARTERLY STOCK PICKS")
+    print(f"  {datetime.now().strftime('%B %d, %Y')} | ${PORTFOLIO:,} | {len(selected)} positions")
+    print("=" * 95)
+    
+    rdf = pd.DataFrame(selected).sort_values(['sector', 'catalyst_score'], ascending=[True, False])
+    alloc = PORTFOLIO / max(len(rdf), 1)
+    
+    print(f"\n{'TICK':<6} {'COMPANY':<24} {'SECTOR':<15} {'PRICE':>8} {'PE':>7} "
+          f"{'FCF%':>6} {'REV':>7} {'EARN':>7} {'SCORE':>6}")
+    print("-" * 95)
+    
+    cur_sec = ''
+    for _, r in rdf.iterrows():
+        if r['sector'] != cur_sec:
+            if cur_sec != '': print()
+            cur_sec = r['sector']
+        print(f"{r['symbol']:<6} {str(r['name'])[:23]:<24} {r['sector'][:14]:<15} "
+              f"${r['price']:>7.2f} {r['pe']:>6.1f}x "
+              f"{r['fcf_yield']*100:>5.1f}% {r['rev_growth']*100:>+6.1f}% "
+              f"{r['earnings_surprise']*100:>+5.1f}%  {r['catalyst_score']:>5.2f}")
+    
+    print(f"\n\nCATALYST EVENTS")
+    print("-" * 95)
+    for _, r in rdf.iterrows():
+        print(f"  {r['symbol']:<6} {r['catalysts']}")
+    
+    print(f"\n\nSECTOR SUMMARY")
+    print("-" * 95)
+    print(f"  {'SECTOR':<18} {'TOTAL':>6} {'AVG PE':>8} {'PE CUT':>8} "
+          f"{'PASS PE':>8} {'PASS FCF':>9} {'PICKED':>8}")
+    for sec, info in sector_info.items():
+        print(f"  {sec[:17]:<18} {info['total']:>6} {info['avg_pe']:>7.1f}x "
+              f"{info['pe_cut']:>7.1f}x {info['after_pe']:>8} "
+              f"{info['after_fcf']:>9} {info['picked']:>8}")
+    
+    print(f"\n\nPORTFOLIO — ${PORTFOLIO:,} EQUAL WEIGHT")
+    print("-" * 95)
+    total_cost = 0
+    for _, r in rdf.iterrows():
+        shares = int(alloc / r['price']) if r['price'] > 0 else 0
+        cost = shares * r['price']
+        total_cost += cost
+        print(f"  {r['symbol']:<6}  BUY {shares:>4} shares  x  ${r['price']:>8.2f}  =  ${cost:>10,.2f}")
+    
+    print(f"\n  Total invested:  ${total_cost:>10,.2f}")
+    print(f"  Cash remaining:  ${PORTFOLIO - total_cost:>10,.2f}")
+    
+    nxt = datetime.now() + timedelta(days=90)
+    print(f"\n  Next rebalance: ~{nxt.strftime('%B %d, %Y')}")
+    
+    # Save CSV
+    csv = 'portfolio_picks.csv'
+    rdf.to_csv(csv, index=False)
+    print(f"  Saved to: {csv}")
+    
+    print("\n" + "=" * 95)
+    print("  NOT FINANCIAL ADVICE. Do your own research.")
+    print("  Past backtest performance does not guarantee future results.")
+    print("=" * 95)
+
+
+if __name__ == '__main__':
+    main()
